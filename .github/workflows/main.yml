@@ -1,0 +1,61 @@
+name: Build ChekYar Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-android:
+    name: Validate and Build Android APK
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Locate or extract project
+        id: project
+        shell: pwsh
+        run: |
+          $project = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter ChekYar.csproj -Recurse -File | Select-Object -First 1
+          if (-not $project) {
+            $zip = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter *.zip -Recurse -File | Where-Object { $_.Name -like '*ChekYar*' } | Select-Object -First 1
+            if ($zip) {
+              $extract = Join-Path $env:RUNNER_TEMP 'chekyar-source'
+              New-Item -ItemType Directory -Force -Path $extract | Out-Null
+              Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extract -Force
+              $project = Get-ChildItem -Path $extract -Filter ChekYar.csproj -Recurse -File | Select-Object -First 1
+            }
+          }
+          if (-not $project) { throw 'ChekYar.csproj not found. Upload the extracted source contents or the ChekYar Android source ZIP.' }
+          "project_dir=$($project.Directory.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Using project: $($project.FullName)"
+
+      - name: Install MAUI Android workload
+        shell: pwsh
+        run: dotnet workload install maui-android
+
+      - name: Restore dependencies
+        shell: pwsh
+        run: dotnet restore "${{ steps.project.outputs.project_dir }}\ChekYar.csproj"
+
+      - name: Build and publish APK
+        shell: pwsh
+        run: |
+          $project = "${{ steps.project.outputs.project_dir }}\ChekYar.csproj"
+          dotnet publish $project -f net8.0-android -c Release -p:AndroidPackageFormat=apk -p:ContinuousIntegrationBuild=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChekYar-Android-APK
+          path: |
+            ${{ steps.project.outputs.project_dir }}\bin\Release\net8.0-android\publish\*.apk
+          if-no-files-found: error
+          retention-days: 14
